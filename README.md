@@ -1,7 +1,7 @@
 # Linux Incident Response: Detecting, Neutralizing & Monitoring an Unauthorized Cryptominer
 
 ## Incident Overview
-Abnormal CPU spikes and excessive cooling fan activity were reported on an Ubuntu logistics server (`fhm3q5sqegg8mcnjseum`) during minimal operational load. This case study documents the end-to-end Blue Team investigation, root cause analysis, containment, remediation, and deployment of an automated Bash monitoring script to prevent recurrence.
+Abnormal CPU spikes and excessive cooling fan activity were reported on an Ubuntu server (`fhm3q5sqegg8mcnjseum`) during minimal operational load. This case study documents the end-to-end Blue Team investigation, root cause analysis, containment, remediation, and deployment of an automated Bash monitoring script to prevent recurrence.
 
 ---
 
@@ -13,10 +13,16 @@ linux-incident-response-cryptominer/
 │   └── miner_checker.sh
 └── images/
     ├── 01-high-cpu-process.png
-    ├── 02-cron-persistence.png
-    ├── 03-auth-log-useradd.png
-    ├── 04-remediation-verification.png
-    └── 05-monitoring-log.png
+    ├── 02-file-permissions.png
+    ├── 03-cron-persistence.png
+    ├── 04-auth-log-useradd.png
+    ├── 05-cron-removed.png
+    ├── 06-user-deleted.png
+    ├── 07-getent-check.png
+    ├── 08-processes-clean.png
+    ├── 09-checker-dir-perms.png
+    ├── 10-monitoring-cron.png
+    └── 11-monitoring-log.png
 ```
 
 ---
@@ -24,23 +30,25 @@ linux-incident-response-cryptominer/
 ## 1. Threat Detection & Root Cause Analysis
 
 ### System Information & Process Triage
-Collected host and OS details into `host_info.txt`, then inspected running processes sorted by CPU utilization:
+Collected host and OS details, then inspected running processes sorted by CPU utilization:
 ```bash
 hostnamectl > host_info.txt && cat /etc/os-release >> host_info.txt
 ps aux --sort=-%cpu | head -n 10
 ```
 * **Malicious Process:** `/opt/system/miner` (simulated using the `stress` utility)
-* **User Context:** `minerusr` (non-privileged account; not a member of the `sudo` group)
-* **Execution Path:** Resolved via `/proc/<PID>/exe` pointing to `/opt/system/miner`
+* **User Context:** `minerusr` (non-privileged account; PID `2637`, `99.9%` CPU)
+* **Execution Path:** `/opt/system/miner --cpu 1 --timeout 58s`
 
 ![High CPU Process](images/01-high-cpu-process.png)
 
-### Directory Permissions Audit
-Inspecting the parent directory revealed overly permissive access rights:
+### File & Directory Permissions Audit
+Inspecting the binary and its parent directory revealed overly permissive access rights:
 ```bash
-ls -ld /opt/system
+ls -ld /opt/system/miner
 ```
-* **Finding:** `/opt/system` had `777` (`drwxrwxrwx`) permissions, allowing any unprivileged user to write and execute arbitrary binaries in a system directory normally restricted to `root`.
+* **Finding:** `/opt/system/miner` (and `/opt/system`) had `777` (`rwxrwxrwx`) permissions, allowing any unprivileged user to write and execute arbitrary binaries in a system directory normally restricted to `root`.
+
+![Insecure Permissions](images/02-file-permissions.png)
 
 ### Persistence Mechanism (`cron`)
 Terminating the process directly via `kill -9 <PID>` only provided temporary relief—the workload returned within a minute with a new PID. Searching system and user cron directories revealed the persistence entry:
@@ -54,7 +62,7 @@ sudo grep -rnE "minerusr|miner" /etc/crontab /etc/cron.* /var/spool/cron/
   ```
 * **Behavior:** Executed every minute as `minerusr` via `sudo` from the `ubuntu` user's crontab. The `--timeout 58s` flag deliberately terminated each instance 2 seconds before the next cron cycle to avoid spawning overlapping processes that could crash the host immediately.
 
-![Cron Persistence](images/02-cron-persistence.png)
+![Cron Persistence](images/03-cron-persistence.png)
 
 ### Account Creation Forensics
 Audited `/var/log/auth.log` to establish the timeline of compromise:
@@ -63,7 +71,7 @@ sudo grep -E "useradd|adduser" /var/log/auth.log
 ```
 * **Finding:** Rogue user `minerusr` (`UID=1005`, `GID=1006`, home `/home/minerusr`) was created on `2026-12-08T19:42:03+00:00`.
 
-![Auth Log User Creation](images/03-auth-log-useradd.png)
+![Auth Log User Creation](images/04-auth-log-useradd.png)
 
 ---
 
@@ -71,25 +79,37 @@ sudo grep -E "useradd|adduser" /var/log/auth.log
 
 1. **Removed Cron Persistence:**
    ```bash
-   crontab -r
-   crontab -l
+   crontab -r && crontab -l
    # Output: no crontab for ubuntu
    ```
 
-2. **Terminated Active Malicious Processes:**
+   ![Cron Removed](images/05-cron-removed.png)
+
+2. **Terminated Active Malicious Processes & Deleted Rogue User Account:**
    ```bash
    sudo pkill -9 -u minerusr
-   ps aux --sort=-%cpu | head -n 10
+   sudo userdel -r minerusr
    ```
 
-3. **Deleted Rogue User Account:**
+   ![User Deleted](images/06-user-deleted.png)
+
+3. **Verified Account Removal:**
    ```bash
-   sudo userdel -r minerusr
+   getent passwd | tail -n 5
    getent passwd minerusr
    # Output: empty (account removed)
    ```
 
-4. **Removed Malicious Binary & Hardened Directory Permissions:**
+   ![Getent Verification](images/07-getent-check.png)
+
+4. **Confirmed Clean Process List:**
+   ```bash
+   ps aux --sort=-%cpu | head -n 10
+   ```
+
+   ![Clean Process List](images/08-processes-clean.png)
+
+5. **Removed Malicious Binary & Hardened Directory Permissions:**
    ```bash
    sudo rm -f /opt/system/miner
    ls -la /opt/system
@@ -99,8 +119,6 @@ sudo grep -E "useradd|adduser" /var/log/auth.log
    ls -ld /opt/system
    # Output: drwxr-xr-x 2 root root 4096 /opt/system
    ```
-
-![Remediation Verification](images/04-remediation-verification.png)
 
 ---
 
@@ -115,6 +133,8 @@ sudo chmod 700 /var/log/checker
 ls -ld /var/log/checker/
 # Output: drwx------ 2 ubuntu ubuntu 4096 /var/log/checker/
 ```
+
+![Checker Directory Permissions](images/09-checker-dir-perms.png)
 
 ### Detection Script (`scripts/miner_checker.sh`)
 Implemented a Bash monitoring script that runs every minute to detect both the known `miner` process name and any process exceeding 50% CPU usage:
@@ -141,15 +161,19 @@ done
 ```
 
 ### Cron Scheduling
-```cron
-* * * * * /home/ubuntu/miner_checker.sh
+```bash
+(crontab -l 2>/dev/null; echo "* * * * * /home/$USER/miner_checker.sh") | crontab -
+crontab -l
 ```
 
-### Verification & Testing
-1. **Cryptominer Simulation:** Re-executed `create.sh` and confirmed `/var/log/checker/miner_checker.log` logged both the `miner` process detection and its `100%` CPU usage.
-2. **CPU Spike Test:** Ran `stress --cpu 1 --timeout 90s` and confirmed the script captured the `stress` process exceeding the 50% CPU threshold.
+![Monitoring Cron Job](images/10-monitoring-cron.png)
 
-![Monitoring Log](images/05-monitoring-log.png)
+### Verification & Testing
+Tested the monitoring script by re-running the incident simulation and verifying log entries in `/var/log/checker/miner_checker.log` (followed by a `stress --cpu 1 --timeout 90s` CPU spike test):
+
+> **Note:** Log alert messages in the original lab screenshots are in Russian (`"майнер не обнаружен"` = *miner not detected*; `"ВНИМАНИЕ! Процесс miner потребляет CPU: 100%"` = *WARNING! Process miner is consuming CPU: 100%*).
+
+![Monitoring Log](images/11-monitoring-log.png)
 
 ---
 
