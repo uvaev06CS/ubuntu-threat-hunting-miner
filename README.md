@@ -39,7 +39,7 @@ ps aux --sort=-%cpu | head -n 10
 * **User Context:** `minerusr` (non-privileged account; PID `2637`, `99.9%` CPU)
 * **Execution Path:** `/opt/system/miner --cpu 1 --timeout 58s`
 
-![High CPU Process](images/01-high-cpu-process.png)
+![High CPU Process](images/01-high-cpu-process.PNG)
 
 ### File & Directory Permissions Audit
 Inspecting the binary and its parent directory revealed overly permissive access rights:
@@ -48,7 +48,7 @@ ls -ld /opt/system/miner
 ```
 * **Finding:** `/opt/system/miner` (and `/opt/system`) had `777` (`rwxrwxrwx`) permissions, allowing any unprivileged user to write and execute arbitrary binaries in a system directory normally restricted to `root`.
 
-![Insecure Permissions](images/02-file-permissions.png)
+![Insecure Permissions](images/02-file-permissions.PNG)
 
 ### Persistence Mechanism (`cron`)
 Terminating the process directly via `kill -9 <PID>` only provided temporary relief—the workload returned within a minute with a new PID. Searching system and user cron directories revealed the persistence entry:
@@ -62,7 +62,7 @@ sudo grep -rnE "minerusr|miner" /etc/crontab /etc/cron.* /var/spool/cron/
   ```
 * **Behavior:** Executed every minute as `minerusr` via `sudo` from the `ubuntu` user's crontab. The `--timeout 58s` flag deliberately terminated each instance 2 seconds before the next cron cycle to avoid spawning overlapping processes that could crash the host immediately.
 
-![Cron Persistence](images/03-cron-persistence.png)
+![Cron Persistence](images/03-cron-persistence.PNG)
 
 ### Account Creation Forensics
 Audited `/var/log/auth.log` to establish the timeline of compromise:
@@ -71,7 +71,7 @@ sudo grep -E "useradd|adduser" /var/log/auth.log
 ```
 * **Finding:** Rogue user `minerusr` (`UID=1005`, `GID=1006`, home `/home/minerusr`) was created on `2026-12-08T19:42:03+00:00`.
 
-![Auth Log User Creation](images/04-auth-log-useradd.png)
+![Auth Log User Creation](images/04-auth-log-useradd.PNG)
 
 ---
 
@@ -83,7 +83,7 @@ sudo grep -E "useradd|adduser" /var/log/auth.log
    # Output: no crontab for ubuntu
    ```
 
-   ![Cron Removed](images/05-cron-removed.png)
+   ![Cron Removed](images/05-cron-removed.PNG)
 
 2. **Terminated Active Malicious Processes & Deleted Rogue User Account:**
    ```bash
@@ -91,7 +91,7 @@ sudo grep -E "useradd|adduser" /var/log/auth.log
    sudo userdel -r minerusr
    ```
 
-   ![User Deleted](images/06-user-deleted.png)
+   ![User Deleted](images/06-user-deleted.PNG)
 
 3. **Verified Account Removal:**
    ```bash
@@ -100,14 +100,14 @@ sudo grep -E "useradd|adduser" /var/log/auth.log
    # Output: empty (account removed)
    ```
 
-   ![Getent Verification](images/07-getent-check.png)
+   ![Getent Verification](images/07-getent-check.PNG)
 
 4. **Confirmed Clean Process List:**
    ```bash
    ps aux --sort=-%cpu | head -n 10
    ```
 
-   ![Clean Process List](images/08-processes-clean.png)
+   ![Clean Process List](images/08-processes-clean.PNG)
 
 5. **Removed Malicious Binary & Hardened Directory Permissions:**
    ```bash
@@ -134,7 +134,7 @@ ls -ld /var/log/checker/
 # Output: drwx------ 2 ubuntu ubuntu 4096 /var/log/checker/
 ```
 
-![Checker Directory Permissions](images/09-checker-dir-perms.png)
+![Checker Directory Permissions](images/09-checker-dir-perms.PNG)
 
 ### Detection Script (`scripts/miner_checker.sh`)
 Implemented a Bash monitoring script that runs every minute to detect both the known `miner` process name and any process exceeding 50% CPU usage:
@@ -166,14 +166,14 @@ done
 crontab -l
 ```
 
-![Monitoring Cron Job](images/10-monitoring-cron.png)
+![Monitoring Cron Job](images/10-monitoring-cron.PNG)
 
 ### Verification & Testing
 Tested the monitoring script by re-running the incident simulation and verifying log entries in `/var/log/checker/miner_checker.log` (followed by a `stress --cpu 1 --timeout 90s` CPU spike test):
 
 > **Note:** Log alert messages in the original lab screenshots are in Russian (`"майнер не обнаружен"` = *miner not detected*; `"ВНИМАНИЕ! Процесс miner потребляет CPU: 100%"` = *WARNING! Process miner is consuming CPU: 100%*).
 
-![Monitoring Log](images/11-monitoring-log.png)
+![Monitoring Log](images/11-monitoring-log.PNG)
 
 ---
 
